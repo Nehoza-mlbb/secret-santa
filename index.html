@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Тайный Санта — вход по паролю</title>
+    <style>
+        body { font-family: system-ui, sans-serif; max-width: 700px; margin: 40px auto; padding: 0 16px; background: #fafafa; color: #222; }
+        h1 { font-size: 1.5rem; }
+        h2 { font-size: 1.2rem; margin-top: 24px; border-bottom: 1px solid #ddd; padding-bottom: 6px; }
+        .card { background: #fff; border-radius: 10px; padding: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); margin-bottom: 20px; }
+        label { display: block; margin-top: 12px; font-weight: 600; font-size: 0.95rem; }
+        input, textarea { width: 100%; padding: 10px; margin-top: 4px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; font-size: 1rem; }
+        textarea { height: 70px; resize: vertical; }
+        button { margin-top: 14px; padding: 12px 24px; background: #2da44e; color: #fff; border: none; border-radius: 8px; font-size: 1rem; cursor: pointer; }
+        button:hover { background: #1f7a3a; }
+        button:disabled { background: #aaa; cursor: not-allowed; }
+        .result { margin-top: 16px; padding: 14px; background: #e6f4ea; border-radius: 8px; font-size: 1rem; color: #1a5c2a; word-break: break-all; }
+        .error { background: #fde8e8; color: #a12a2a; }
+        .hint { font-size: 0.85rem; color: #666; margin-top: 4px; }
+        .link-item { background: #f0f0f0; padding: 8px 12px; border-radius: 6px; margin-top: 6px; font-family: monospace; font-size: 0.85rem; word-break: break-all; }
+        .hidden { display: none; }
+        .admin-badge { display: inline-block; background: #dbeafe; color: #1e40af; padding: 2px 8px; border-radius: 4px; font-size: 0.8rem; }
+    </style>
+</head>
+<body>
+    <h1>🎅 Тайный Санта</h1>
+
+    <div id="loginView" class="card">
+        <h2>Вход</h2>
+        <p class="hint">Логин может быть любым. Пароль — общий для участников или отдельный для администратора.</p>
+        <label>Логин (любой)</label>
+        <input id="loginName" placeholder="Ваше имя" autocomplete="off">
+        <label>Пароль</label>
+        <input id="loginPassword" type="password" placeholder="Пароль" autocomplete="off">
+        <button onclick="login()">Войти</button>
+        <div id="loginMsg"></div>
+    </div>
+
+    <div id="participantView" class="card hidden">
+        <h2>Участник: <span id="pName"></span></h2>
+        <p class="hint">Вы вошли как участник. Дождитесь, пока администратор запустит жеребьёвку, затем получите свою ссылку.</p>
+        <div id="participantMsg"></div>
+        <button onclick="logout()">Выйти</button>
+    </div>
+
+    <div id="adminView" class="card hidden">
+        <h2>Панель администратора <span class="admin-badge">ADMIN</span></h2>
+        <p class="hint">После запуска жеребьёвки вы увидите список ссылок. Вы не увидите, кто кому дарит — это закодировано только внутри ссылок.</p>
+        <label>Список участников (каждое имя с новой строки)</label>
+        <textarea id="adminNamesInput" placeholder="Inter&#10;Paul&#10;Christine&#10;Alex&#10;Maria&#10;David"></textarea>
+        <label>Исключённые пары (необязательно, каждая с новой строки: Inter, Paul)</label>
+        <textarea id="adminExclusions" placeholder="Inter, Paul&#10;Christine, Alex"></textarea>
+        <button onclick="runDraw()">🎲 Запустить жеребьёвку</button>
+        <button onclick="logout()" style="background:#888;">Выйти</button>
+        <div id="adminOutput"></div>
+    </div>
+
+    <div id="resultView" class="card hidden">
+        <h2>Ваш результат</h2>
+        <div id="resultContent"></div>
+    </div>
+
+    <script>
+        // В статическом сайте пароли доступны в исходном коде браузера.
+        // Для публичного или чувствительного использования нужен сервер.
+        const PARTICIPANT_PASSWORD = '2026';
+        const ADMIN_PASSWORD = '1488';
+
+        const SESSION_KEY = 'secret_santa_session';
+        const IDENTITY_KEY = 'secret_santa_identity';
+
+        window.onload = function () {
+            const params = new URLSearchParams(window.location.search);
+            if (params.has('r')) {
+                showResult(params.get('r'));
+                return;
+            }
+
+            const session = localStorage.getItem(SESSION_KEY);
+            if (session) {
+                try {
+                    const data = JSON.parse(session);
+                    if (data.role === 'admin') showAdminView();
+                    else if (data.role === 'participant') showParticipantView(data.name);
+                    else document.getElementById('loginView').classList.remove('hidden');
+                    return;
+                } catch (e) {
+                    localStorage.removeItem(SESSION_KEY);
+                }
+            }
+            document.getElementById('loginView').classList.remove('hidden');
+        };
+
+        function login() {
+            const name = document.getElementById('loginName').value.trim();
+            const password = document.getElementById('loginPassword').value;
+            const msg = document.getElementById('loginMsg');
+
+            if (!name) {
+                msg.innerHTML = '<div class="result error">Введите логин (имя).</div>';
+                return;
+            }
+            if (!password) {
+                msg.innerHTML = '<div class="result error">Введите пароль.</div>';
+                return;
+            }
+
+            if (password === ADMIN_PASSWORD) {
+                localStorage.setItem(SESSION_KEY, JSON.stringify({ role: 'admin' }));
+                showAdminView();
+                return;
+            }
+
+            if (password === PARTICIPANT_PASSWORD) {
+                let savedIdentity = localStorage.getItem(IDENTITY_KEY);
+                if (savedIdentity && savedIdentity.toLowerCase() !== name.toLowerCase()) {
+                    msg.innerHTML = `<div class="result error">Этот браузер уже зарегистрирован как <strong>${escapeHtml(savedIdentity)}</strong>. Изменить имя нельзя.</div>`;
+                    return;
+                }
+                if (!savedIdentity) {
+                    localStorage.setItem(IDENTITY_KEY, name);
+                    savedIdentity = name;
+                }
+                localStorage.setItem(SESSION_KEY, JSON.stringify({ role: 'participant', name: savedIdentity }));
+                showParticipantView(savedIdentity);
+                return;
+            }
+            msg.innerHTML = '<div class="result error">Неверный пароль.</div>';
+        }
+
+        function logout() {
+            localStorage.removeItem(SESSION_KEY);
+            location.reload();
+        }
+
+        function showParticipantView(name) {
+            document.getElementById('loginView').classList.add('hidden');
+            document.getElementById('adminView').classList.add('hidden');
+            document.getElementById('resultView').classList.add('hidden');
+            document.getElementById('participantView').classList.remove('hidden');
+            document.getElementById('pName').textContent = name;
+            document.getElementById('participantMsg').innerHTML =
+                '<div class="result">Вы зарегистрированы. Ожидайте ссылку от администратора.</div>';
+        }
+
+        function showAdminView() {
+            document.getElementById('loginView').classList.add('hidden');
+            document.getElementById('participantView').classList.add('hidden');
+            document.getElementById('resultView').classList.add('hidden');
+            document.getElementById('adminView').classList.remove('hidden');
+        }
+
+        function runDraw() {
+            const namesRaw = document.getElementById('adminNamesInput').value
+                .split('\n').map(s => s.trim()).filter(Boolean);
+            const exclusionsRaw = document.getElementById('adminExclusions').value
+                .split('\n').map(s => s.trim()).filter(Boolean);
+            const output = document.getElementById('adminOutput');
+
+            if (namesRaw.length < 2) {
+                output.innerHTML = '<div class="result error">Нужно минимум 2 участника.</div>';
+                return;
+            }
+
+            const lowerSet = new Set(namesRaw.map(n => n.toLowerCase()));
+            if (lowerSet.size !== namesRaw.length) {
+                output.innerHTML = '<div class="result error">Есть повторяющиеся имена.</div>';
+                return;
+            }
+
+            const excludedPairs = new Set();
+            for (const line of exclusionsRaw) {
+                const parts = line.split(/[,，、\-]/).map(s => s.trim()).filter(Boolean);
+                if (parts.length !== 2) {
+                    output.innerHTML = `<div class="result error">Не удалось разобрать: "${escapeHtml(line)}"</div>`;
+                    return;
+                }
+                const [a, b] = parts;
+                if (!lowerSet.has(a.toLowerCase()) || !lowerSet.has(b.toLowerCase())) {
+                    output.innerHTML = `<div class="result error">Имя не найдено: "${escapeHtml(line)}"</div>`;
+                    return;
+                }
+                excludedPairs.add(a.toLowerCase() + '||' + b.toLowerCase());
+                excludedPairs.add(b.toLowerCase() + '||' + a.toLowerCase());
+            }
+
+            let assignment = null;
+            for (let attempt = 0; attempt < 20000; attempt++) {
+                const shuffled = [...namesRaw];
+                for (let i = shuffled.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1));
+                    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+                }
+                let valid = true;
+                for (let i = 0; i < namesRaw.length; i++) {
+                    const giver = namesRaw[i].toLowerCase();
+                    const receiver = shuffled[i].toLowerCase();
+                    if (giver === receiver || excludedPairs.has(giver + '||' + receiver)) {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid) { assignment = shuffled; break; }
+            }
+
+            if (!assignment) {
+                output.innerHTML = '<div class="result error">Не удалось найти комбинацию. Уменьшите число исключённых пар.</div>';
+                return;
+            }
+
+            const baseUrl = window.location.origin + window.location.pathname;
+            const links = namesRaw.map((name, i) => {
+                const payload = btoa(unescape(encodeURIComponent(name + '||' + assignment[i])));
+                const url = `${baseUrl}?r=${encodeURIComponent(payload)}`;
+                return { name, url };
+            });
+
+            let html = '<div class="result"><strong>Жеребьёвка завершена.</strong><br><br>';
+            html += 'Отправьте каждому его персональную ссылку. Вы не видите, кто кому дарит.<br><br>';
+            links.forEach(item => {
+                html += `<div style="margin-bottom:8px;"><strong>${escapeHtml(item.name)}</strong><div class="link-item">${escapeHtml(item.url)}</div></div>`;
+            });
+            html += '</div>';
+            output.innerHTML = html;
+        }
+
+        function showResult(encoded) {
+            document.getElementById('loginView').classList.add('hidden');
+            document.getElementById('participantView').classList.add('hidden');
+            document.getElementById('adminView').classList.add('hidden');
+            document.getElementById('resultView').classList.remove('hidden');
+
+            const container = document.getElementById('resultContent');
+            try {
+                const decoded = decodeURIComponent(escape(atob(encoded)));
+                const [giver, receiver] = decoded.split('||');
+                if (!giver || !receiver) throw new Error('bad');
+
+                container.innerHTML = `
+                    <div class="result">
+                        <p>Вы, <strong>${escapeHtml(giver)}</strong>, дарите подарок:</p>
+                        <p style="font-size:1.8rem; margin:16px 0;">Подарок: <strong>${escapeHtml(receiver)}</strong></p>
+                        <p class="hint">Сохраните имя получателя. Ссылка содержит результат жеребьёвки.</p>
+                    </div>
+                `;
+            } catch (e) {
+                container.innerHTML = '<div class="result error">Ссылка повреждена или недействительна.</div>';
+            }
+        }
+
+        function escapeHtml(s) {
+            const div = document.createElement('div');
+            div.textContent = s;
+            return div.innerHTML;
+        }
+    </script>
+</body>
+</html>
